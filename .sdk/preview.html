@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetOfEyes · Creator preview</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090e17;color:#ecf2ff;font:15px/1.55 system-ui}
+main{margin:6vh auto;width:min(90%,760px)}nav,footer{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+nav{color:#90b4fc;font:600 14px monospace}nav span{margin-left:auto;color:#6fe1bc}
+h1{letter-spacing:-.04em;margin:26px 0 16px}p{margin:4px 0 20px;color:#b7c6dd;white-space:pre-wrap;overflow-wrap:anywhere}
+section{background:#121a26;border:0;box-shadow:0 14px 24px -14px #0009;border-radius:2px;overflow:hidden}
+#stage{min-height:360px;display:grid;place-items:center;padding:12px}
+footer{border-top:1px solid #2c3e59;padding:14px 18px}button{cursor:pointer;background:#243349;color:#e6eeff;border-radius:2px;padding:11px 18px;border:0;font-weight:600}
+button:hover:enabled{background:#30415c}button:focus-visible{outline:2px solid #92baff;outline-offset:3px}
+#stage button:hover:enabled{background:#b3d1ff}#stage button{background:#92baff;color:#0a1427;font-size:15px}output{margin-right:auto;color:#acc7ff}
+#instructions:empty{display:none}h1:has(+ #instructions:not(:empty)){margin-bottom:2px}
+#hint{font:13px monospace;margin-top:20px}
+details{margin-top:18px}summary{cursor:pointer;color:#a5c7ff}textarea{width:100%;padding:12px;color:#d5e6ff;background:#101825;border:1px solid #32435e;border-radius:2px;margin:12px 0;font:14px/1.6 monospace}button:disabled{opacity:.5}footer{flex-wrap:wrap}
+.surface{position:relative;width:100%}
+.surface canvas{display:block;position:relative;width:100%;height:auto;touch-action:none}
+.surface canvas:focus-visible{outline:2px solid #92baff}
+#giveUp:not([hidden]){display:flex;align-items:center;gap:6px;margin:2px auto 14px;padding:9px 13px;border:0;border-radius:2px;background:transparent;color:#a1adc0;font:500 13px/1.5 system-ui}
+#giveUp:hover,#giveUp:focus-visible{color:#ebeff8;background:#202c41}
+output[data-outcome=pass]{color:#65d8ba}
+output[data-outcome=fail]{color:#ff9292}
+</style>
+<main><nav>SetOfEyes / Creator SDK <span>Local preview · 50 Hz</span></nav>
+<img id="thumbnail" hidden width="46" height="46" style="float:right;margin:26px 0 10px 12px;border-radius:2px" alt="Leaderboard thumbnail">
+<h1 id="title">Loading…</h1><p id="instructions"></p>
+<section><div id="stage"></div><button id="giveUp" type="button" hidden>
+  <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true" shape-rendering="crispEdges">
+    <path d="M2 1h2v12H2zM4 2h4v1h5v6H8V8H4z"/>
+  </svg>Give up
+</button>
+<footer><output id="status" aria-live="off"></output>
+<button id="pause" hidden>Pause</button><button id="step" hidden>Step 20 ms</button>
+<button id="inspect" hidden>Inspect replay</button>
+<button id="size">Phone width</button><button id="next">New round</button></footer></section>
+<details id="solver" hidden><summary>Test a JavaScript solver</summary>
+<p>Use the built-in <code>cv</code> functions for image processing. See OpenCV.js in CREATOR.md.</p>
+<textarea rows="6" id="code" aria-label="Solver code" spellcheck="false">function solve(challenge) {
+  // Called on each observation. Queue inputs for the next tick.
+  if (challenge.time === 0) challenge.move(challenge.width / 2, challenge.height / 2)
+  challenge.wait(100)
+}</textarea>
+<button id="run">Run solver</button> <button id="stop" disabled>Stop</button></details>
+<p id="hint">Changes reload automatically. Run npm run validate to test the private verifier.</p></main>
+<script type="module">
+import { inspectReplay } from './inspector.mjs'
+import { manualTrace } from './replay.mjs'
+import { openPlayer } from './renderer.mjs'
+import { bindInput } from './game.mjs'
+import { maxEvents, normalize, tickMs } from './controller.mjs'
+const $ = id => document.getElementById(id)
+const stage = $('stage')
+let revision, session, frame, mobile = false, sequence = 0, timeLimit, timer
+let nextFrame, frameTimer
+let paused = false, heldFrame = false
+let worker, recording, source, closeReplay, manual
+let release, surface, display, pending, nextObservation
+async function request(url, data) {
+  const response = await fetch(url, data ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)} : {})
+  const payload = await response.json()
+  if (payload.error) throw Error(payload.error)
+  return payload
+}
+function clear() {
+  ++sequence
+  clearTimeout(frameTimer)
+  frameTimer = null
+  frame?.terminate()
+  clearTimeout(timer)
+  paused = heldFrame = false
+  manual = null
+  $('status').removeAttribute('data-outcome')
+  $('giveUp').hidden = $('step').hidden = $('pause').hidden = true
+  $('pause').textContent = 'Pause'
+  worker?.terminate()
+  worker = null
+  release?.()
+  release = surface = display = null
+  pending = []
+  nextObservation = 0
+  $('stop').disabled = true
+  $('inspect').hidden = !recording
+  session = null
+  frame = null
+  stage.replaceChildren()
+}
+function ready(message='Ready', outcome=message==='Ready'?'neutral':'fail') {
+  clear()
+  $('status').dataset.outcome = outcome
+  $('status').textContent = message
+  const start = document.createElement('button')
+  start.textContent = 'Start CAPTCHA'
+  start.onclick = () => begin()
+  stage.append(start)
+}
+function resize() {
+  if (surface) surface.style.maxWidth = mobile ? '360px' : '100%'
+  $('size').textContent = mobile ? 'Full width' : 'Phone width'
+}
+$('size').onclick = () => { mobile = !mobile; resize() }
+$('next').onclick = () => begin()
+$('run').onclick = () => begin('solver')
+$('inspect').onclick = () => {
+  closeReplay=inspectReplay({js:recording.round.js,data:recording.round.publicData,
+    instructions:$('instructions').textContent,limit:timeLimit*1000},recording)
+}
+$('stop').onclick = () => ready('Stopped','neutral')
+$('giveUp').onclick = () => {
+  if (!manual || !session) return
+  recording = {round:session, ...manual.result}
+  ready('You gave up')
+}
+function resumeFrame() {
+  if (!heldFrame) return
+  heldFrame = false
+  nextFrame = performance.now()
+  sendActions(pending)
+  pending = []
+}
+$('step').onclick = resumeFrame
+$('pause').onclick = () => {
+  paused = !paused
+  $('step').hidden = !paused
+  $('pause').textContent = paused ? 'Resume' : 'Pause'
+  if (paused && frameTimer) {
+    clearTimeout(frameTimer)
+    frameTimer = null
+    heldFrame = true
+  }
+  if (!paused) {
+    resumeFrame()
+    display?.canvas.focus({preventScroll:true})
+  }
+}
+async function begin(mode = 'human') {
+  clear()
+  $('inspect').hidden = true
+  $('stop').disabled = mode !== 'solver'
+  const n = sequence
+  $('status').textContent = 'Generating…'
+  try {
+    const round = await request('/round',{})
+    if (n !== sequence) return
+    if (mode === 'solver') {
+      source = $('code').value
+      worker = new Worker('/solver.js', { type:'module' })
+      worker.onerror = () => { if (sequence === n) ready('Could not start solver.') }
+      worker.onmessage = ({ data }) => {
+        if (sequence !== n || !session) return
+        if ('opencvLoading' in data) {
+          $('status').textContent = data.opencvLoading ? 'Loading OpenCV.js…' : 'Testing'
+          return
+        }
+        if (data.error) return ready(data.error)
+        if (!Array.isArray(data.actions) || data.actions.length > maxEvents || !Number.isFinite(data.wait) || data.wait < 0)
+          return ready('Invalid solver batch.')
+        nextObservation += Math.max(1, Math.ceil(data.wait / tickMs)) * tickMs
+        sendActions(data.actions)
+      }
+    }
+    session = round
+    frame = openPlayer(round.js, receive, () => ready('Could not load player.'))
+    const wrapper = document.createElement('div')
+    wrapper.style.width = '100%'
+    wrapper.style.display = 'grid'
+    wrapper.style.justifyItems = 'center'
+    surface = wrapper
+    stage.append(wrapper)
+    $('status').textContent = (worker ? 'Testing' : 'In progress') + ' · ' + timeLimit + ' s limit'
+    timer = setTimeout(() => ready('Challenge did not start'), 10000)
+  } catch (e) { if (n===sequence) ready(e.message) }
+}
+function mountSurface({ width, height }) {
+  if (![width,height].every(n => Number.isInteger(n) && n > 0 && n <= 2048)) throw Error('Invalid viewport.')
+  surface.className = 'surface'
+  const input = document.createElement('canvas')
+  input.width = width
+  input.height = height
+  display = input.getContext('2d')
+  input.setAttribute('aria-label',$('instructions').textContent || 'CAPTCHA canvas')
+  surface.append(input)
+  resize()
+  if (!worker) {
+    manual = manualTrace()
+    $('pause').hidden = false
+    input.tabIndex = 0
+    input.focus({preventScroll:true})
+    release = bindInput(input, event => {
+      if (pending.length >= maxEvents) return ready('Too many actions in one update.')
+      pending.push(event)
+    })
+  }
+}
+function sendActions(batch) {
+  const {width,height} = display.canvas
+  try {
+    const actions = batch.map(event => normalize(event,width,height))
+    frame.postMessage({type:'actions',packet:{actions,wait:tickMs}})
+  } catch (error) { ready(error.message) }
+}
+async function receive(event) {
+  if (!frame || !session) return
+  if (event.data?.type === 'ready') {
+    if (!event.data.viewport) return ready('Export a viewport from client/Challenge.jsx.')
+    try { mountSurface(event.data.viewport) }
+    catch (error) { return ready(error.message) }
+    return frame.postMessage({type:'round', data:session.publicData,
+      instructions:$('instructions').textContent, limit:timeLimit * 1000})
+  }
+  if (event.data?.type === 'error') return ready(String(event.data.error))
+  if (event.data?.type === 'observe' && surface) {
+    const { observation } = event.data
+    const {width,height} = display.canvas
+    if (observation?.pixels?.byteLength !== width*height*4) return ready('Invalid challenge frame.')
+    display.putImageData(new ImageData(new Uint8ClampedArray(observation.pixels), width, height),0,0)
+    if (observation.time === 0) {
+      clearTimeout(timer)
+      timer = setTimeout(() => ready('Preview expired'), (timeLimit + 300) * 1000)
+    }
+    if (!worker) {
+      manual.observe(observation)
+      $('giveUp').hidden = false
+      $('status').textContent = 'Frame ' + observation.time / tickMs + ' · ' + (observation.time / 1000).toFixed(2) + ' s'
+      if (paused) { heldFrame = true; return }
+      nextFrame = (observation.time === 0 ? performance.now() : nextFrame) + tickMs
+      frameTimer = setTimeout(() => {
+        frameTimer = null
+        sendActions(pending)
+        pending = []
+      }, Math.max(0,nextFrame-performance.now()))
+      return
+    }
+    if (worker && observation.time >= nextObservation) {
+      worker.postMessage({source, observation},[observation.pixels])
+      source = undefined
+      return
+    }
+    sendActions(pending)
+    pending = []
+    return
+  }
+  if (event.data?.type !== 'answer') return
+  const {answer,history,time,status} = event.data
+  if (history) recording = {round:session, history, time, answer}
+  if (status === 'expired') return ready('Time expired')
+  $('giveUp').hidden = $('pause').hidden = $('step').hidden = true
+  $('status').textContent = 'Checking answer…'
+  const id = session.id, n = sequence
+  session = null
+  clearTimeout(timer)
+  try {
+    const result = await request('/verify',{id,answer,history,time})
+    if (n===sequence) ready(result.correct ? 'Correct' : 'Incorrect', result.correct ? 'pass' : 'fail')
+  } catch (e) { if (n===sequence) ready(e.message) }
+}
+async function poll() {
+  try {
+    const state = await request('/status')
+    if (state.revision !== revision) {
+      closeReplay?.()
+      recording = null
+      $('solver').hidden = false
+      revision = state.revision
+      timeLimit = state.meta.timeLimit
+      $('title').textContent = state.meta.title
+      $('thumbnail').hidden = !state.thumbnail
+      if (state.thumbnail) $('thumbnail').src = '/thumbnail.png?v=' + revision
+      else $('thumbnail').removeAttribute('src')
+      $('instructions').textContent = state.meta.instructions ?? ''
+      ready()
+    }
+  } catch(e) {
+    revision = undefined
+    $('thumbnail').hidden = true
+    clear()
+    $('status').dataset.outcome = 'fail'
+    $('status').textContent = 'Preview unavailable'
+    $('instructions').textContent = e.message
+  }
+  setTimeout(poll, 700)
+}
+poll()
+</script></html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SetOfEyes · Local solver</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090e17;color:#ecf4ff;font:15px/1.5 system-ui}
+main{width:min(1080px,92%);margin:6vh auto}header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{color:#92baff;justify-content:space-between;font:600 14px monospace}h1{font-size:26px;letter-spacing:-.04em;overflow-wrap:anywhere}
+nav{margin-bottom:20px}select,button{max-width:100%;font:600 14px monospace;background:#142034;color:#dcecff;border:1px solid #344965;border-radius:7px;padding:10px}
+button{cursor:pointer}#run{background:#94bfff;color:#0b1423}button:disabled{opacity:.45}label{color:#b8c8de}
+article{display:grid;grid-template-columns:3fr 2fr;gap:16px}section{min-width:0;background:#111927;border:1px solid #2c3e59;border-radius:12px;padding:18px}
+#instructions:empty{display:none}p{margin:0 0 16px;overflow-wrap:anywhere}#screen{touch-action:none;display:block;width:100%;border:1px solid #304562;border-radius:6px}
+output{color:#acc7ff;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bfd3ee;max-height:52vh;overflow:auto}
+@media(max-width:740px){article{grid-template-columns:1fr}}
+#giveUp:not([hidden]){display:flex;align-items:center;gap:6px;margin:14px auto 0;padding:9px 13px;border:0;border-radius:6px;background:transparent;color:#a1adc0;font:500 13px/1.5 system-ui}
+#giveUp:hover,#giveUp:focus-visible{color:#ebeff8;background:#202c41}
+output[data-outcome=pass]{color:#65d8ba}
+output[data-outcome=fail]{color:#ff9292}
+</style>
+<main><header><strong>SetOfEyes / Solver</strong><span>Offline practice · 50 FPS</span></header>
+<h1 id="title">Loading samples…</h1>
+<nav><select id="sample" aria-label="Cached sample"></select><button id="play">Play yourself</button><button id="run">Run again</button><button id="stop" disabled>Stop</button>
+<label><input type="checkbox" id="auto" checked> Run on save</label></nav>
+<article><section><p id="instructions"></p><canvas id="screen" width="640" height="360" aria-label="Game screen"></canvas>
+<button id="giveUp" type="button" hidden>
+  <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true" shape-rendering="crispEdges">
+    <path d="M2 1h2v12H2zM4 2h4v1h5v6H8V8H4z"/>
+  </svg>Give up
+</button>
+<div style="margin-top:12px"><button hidden id="inspect">Inspect replay</button> <button hidden id="lastAI">Last AI replay</button> <button hidden id="lastHuman">My last run</button></div></section>
+<section><output id="result"></output><pre id="log"></pre></section></article>
+</main><script type="module" src="/lab.js"></script></html>

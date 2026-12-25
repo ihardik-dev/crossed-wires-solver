@@ -1,0 +1,17 @@
+{
+  "name": "setofeyes",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "bin": { "setofeyes": "./cli.mjs" },
+  "engines": { "node": ">=20.9" },
+  "dependencies": {
+    "sharp": "0.35.5",
+    "playwright-core": "1.66.0",
+    "webm-muxer": "5.1.4",
+    "@techstark/opencv-js": "4.12.0-release.1",
+    "esbuild": "0.25.12",
+    "quickjs-emscripten-core": "0.32.0",
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0"
+  }
+}
