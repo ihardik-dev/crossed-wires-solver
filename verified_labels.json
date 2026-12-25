@@ -66,5 +66,21 @@
   "5851414dc7fc2bf6": { "falsePlug": 6, "batch": "v13" },
   "3a63e5b34cd05d90": { "falsePlug": 5, "batch": "v13" },
   "14167ec4ee2cdb21": { "falsePlug": 7, "batch": "v13" },
-  "8d6c7349e074e509": { "falsePlug": 11, "batch": "v13" }
+  "8d6c7349e074e509": { "falsePlug": 11, "batch": "v13" },
+
+  "758f54dc0f75156b": { "falsePlug": 3, "batch": "pair-ac704b0" },
+  "47c7d4a91154ae59": { "falsePlug": 0, "batch": "pair-ac704b0" },
+  "2222cfba11ede307": { "truePlug": 7, "batch": "pair-ac704b0" },
+  "b19fab528fbe873e": { "truePlug": 0, "batch": "pair-ac704b0" },
+  "9fde2be8ec855a75": { "truePlug": 5, "batch": "pair-ac704b0" },
+  "acdfb78fab4320db": { "truePlug": 11, "batch": "pair-ac704b0" },
+  "9f324dd9320bc7d6": { "truePlug": 4, "batch": "pair-ac704b0" },
+  "4d456a836f6b680e": { "truePlug": 3, "batch": "pair-ac704b0" },
+  "9f1b28ba98e2dc19": { "falsePlug": 11, "batch": "pair-ac704b0" },
+  "21879138a37010a3": { "truePlug": 6, "batch": "pair-ac704b0" },
+  "c204b0e459fc501f": { "falsePlug": 6, "batch": "pair-ac704b0" },
+  "6b2346cad3b1cfe9": { "truePlug": 2, "batch": "pair-ac704b0" },
+  "902540a5870ef625": { "falsePlug": 1, "batch": "pair-ac704b0" },
+  "5b27a0d4ffe11681": { "falsePlug": 7, "batch": "pair-ac704b0" },
+  "71faa6ed5f88314f": { "truePlug": 4, "batch": "pair-ac704b0" }
 }
