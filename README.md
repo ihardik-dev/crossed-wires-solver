@@ -2,8 +2,8 @@
 
 Pure-CV JavaScript solver for the SetOfEyes **Crossed Wires** (v1.5.0) bounty challenge (`2a1ca4ae-0971-4db3-bbf6-37efd1d1d830`).
 
-- **Goal**: Pass **≥ 70/100** rounds in a single official run with **$0 inference** (pure CV in QuickJS).
-- **Current solver**: [`solver.js`](solver.js) — Wave-Beam v13 with motion-aware crossing traces and time reserved for reverse verification. On replay of the 15 rounds in `pair-ac704b0`, it matched all 9 known correct plugs and avoided all 6 known wrong plugs. Avoiding a known wrong plug leaves the new choice unverified. The original v13 recorded ~58–60% live verification.
+- **Goal**: Pass **≥ 80/100** rounds in a single official run with **$0 inference** (pure CV in QuickJS).
+- **Current solver**: [`solver.js`](solver.js) — Wave-Beam v13 with motion-aware crossing traces and a budget that adapts to trace speed. The latest live baseline was 7/10 on commit `c58934c`. [Latest test results](latest_test_results.md)
 - **Sandbox constraints**:
   - Single `solver.js` ≤ **65,536** UTF-8 bytes
   - QuickJS VM, **32 MiB** RAM, **1.5 s** CPU per round

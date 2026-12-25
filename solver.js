@@ -48,15 +48,16 @@ for (const [r, n] of [[0.30, 8], [0.60, 12], [0.85, 16], [1.02, 20], [1.18, 12]]
 const INIT_LEN = INIT_A.length;
 
 // Tiered local search around predicted (a, b): center, r=0.12 (6), r=0.26 (8), r=0.44 (10)
+const D_PEN_255 = 0.35 * 255.0;
 const LOC_DA = [0];
 const LOC_DB = [0];
-const LOC_DD = [0];
+const LOC_PENALTY = [0];
 for (const [r, n] of [[0.12, 6], [0.26, 8], [0.44, 10]]) {
   for (let k = 0; k < n; k++) {
     const ang = (2 * Math.PI * k) / n;
     LOC_DA.push(r * Math.cos(ang));
     LOC_DB.push(r * Math.sin(ang));
-    LOC_DD.push(r);
+    LOC_PENALTY.push(D_PEN_255 * r);
   }
 }
 const LOC_LEN = LOC_DA.length;
@@ -65,15 +66,20 @@ const REF_DA = [0, 0.08, -0.08, 0.04, -0.04, 0.04, -0.04];
 const REF_DB = [0, 0, 0, 0.069, 0.069, -0.069, -0.069];
 // 7 steering angles (smoothly covers tight 65° per 5px turns while 22% faster than 9)
 const DTHS = [-1.12, -0.72, -0.36, 0.0, 0.36, 0.72, 1.12];
+const STEER_COS = DTHS.map((angle) => Math.cos(angle));
+const STEER_SIN = DTHS.map((angle) => Math.sin(angle));
 const INV255 = 1.0 / 255.0;
-const D_PEN_255 = 0.35 * 255.0;
 const MAX_AB2 = 1.38 * 1.38;
 const MAX_TRACE_COST = 200;
+const ROUND_BUDGET_MS = 1260;
+const MAX_REVERSE_RESERVE_MS = 230;
+const MIN_REVERSE_MS = 90;
 
 const STATE_FRAMES = [];
 let STATE_BULB = -1;
 let STATE_W = 720;
 let STATE_DONE = false;
+let STATE_CAPTURE_MS = 0;
 
 function detectBulb(width, height, pixels) {
   const u32 = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
@@ -101,7 +107,7 @@ function extractFrame(width, height, pixels) {
 }
 
 // Ultra-fast inlined NN alpha (0..255) over 8 evenly-spaced frames starting at `sh`
-function minNN8(frames, sh, W, px, py, a, b, cutoff) {
+function minNN8(phaseFrames, W, px, py, a, b, cutoff) {
   const wm1 = W - 1, hm1 = RH - 1;
   let mn = 255.0;
   let rawMin = 389; // First integer color sum that saturates alpha.
@@ -109,7 +115,7 @@ function minNN8(frames, sh, W, px, py, a, b, cutoff) {
     const qx = (px + a * SX_A[k] + b * SX_B[k] + 0.5) | 0;
     const qy = (py + a * SY_A[k] + b * SY_B[k] + 0.5) | 0;
     if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-    const c = frames[(sh + T_OFF[k]) & 15][qy * W + qx];
+    const c = phaseFrames[k][qy * W + qx];
     const g = (c >>> 8) & 255;
     if (g <= 75) return 0;
     const bch = (c >>> 16) & 255;
@@ -142,10 +148,10 @@ function sampBilin(arr, W, x, y) {
   return v0 + (v1 - v0) * fy;
 }
 
-function minBilin8(frames, sh, W, px, py, a, b, cutoff) {
+function minBilin8(phaseFrames, W, px, py, a, b, cutoff) {
   let mn = 255.0;
   for (let k = 0; k < N_CHECK; k++) {
-    const v = sampBilin(frames[(sh + T_OFF[k]) & 15], W, px + a * SX_A[k] + b * SX_B[k], py + a * SY_A[k] + b * SY_B[k]);
+    const v = sampBilin(phaseFrames[k], W, px + a * SX_A[k] + b * SX_B[k], py + a * SY_A[k] + b * SY_B[k]);
     if (v < mn) {
       mn = v;
       if (mn <= cutoff) return mn;
@@ -169,38 +175,38 @@ function sampNN(arr, W, x, y) {
   return v > 255 ? 255 : v;
 }
 
-function initAB(frames, sh, W, px, py) {
+function initAB(phaseFrames, W, px, py) {
   let bestMn = -1, bestA = 0, bestB = 0;
   for (let k = 0; k < INIT_LEN; k++) {
     const a = INIT_A[k], b = INIT_B[k];
-    const mn = minNN8(frames, sh, W, px, py, a, b, bestMn);
+    const mn = minNN8(phaseFrames, W, px, py, a, b, bestMn);
     if (mn > bestMn) { bestMn = mn; bestA = a; bestB = b; }
   }
   if (bestMn < 120) {
     for (let k = 0; k < INIT_LEN; k++) {
       const a = INIT_A[k], b = INIT_B[k];
-      const mn = minBilin8(frames, sh, W, px, py, a, b, bestMn);
+      const mn = minBilin8(phaseFrames, W, px, py, a, b, bestMn);
       if (mn > bestMn) { bestMn = mn; bestA = a; bestB = b; }
     }
   }
-  let rMn = minBilin8(frames, sh, W, px, py, bestA, bestB, -1), rA = bestA, rB = bestB;
+  let rMn = minBilin8(phaseFrames, W, px, py, bestA, bestB, -1), rA = bestA, rB = bestB;
   for (let k = 1; k < REF_DA.length; k++) {
     const a = bestA + REF_DA[k], b = bestB + REF_DB[k];
-    const mn = minBilin8(frames, sh, W, px, py, a, b, rMn);
+    const mn = minBilin8(phaseFrames, W, px, py, a, b, rMn);
     if (mn > rMn) { rMn = mn; rA = a; rB = b; }
   }
   return { a: rA, b: rB, mn: rMn * INV255 };
 }
 
-const LOC_RES = { a: 0, b: 0, mn: 0, dd: 0 };
+const LOC_RES = { a: 0, b: 0, mn: 0 };
 
-function localAB(frames, sh, W, px, py, a0, b0) {
-  let bestSc = -1e9, bestA = a0, bestB = b0, bestMn = 0, bestDd = 0;
+function localAB(phaseFrames, W, px, py, a0, b0) {
+  let bestSc = -1e9, bestA = a0, bestB = b0, bestMn = 0;
   if (a0 * a0 + b0 * b0 <= MAX_AB2) {
-    const mn0 = minNN8(frames, sh, W, px, py, a0, b0, 0);
+    const mn0 = minNN8(phaseFrames, W, px, py, a0, b0, 0);
     bestSc = mn0; bestMn = mn0;
     if (mn0 >= 225) {
-      LOC_RES.a = a0; LOC_RES.b = b0; LOC_RES.mn = mn0 * INV255; LOC_RES.dd = 0;
+      LOC_RES.a = a0; LOC_RES.b = b0; LOC_RES.mn = mn0 * INV255;
       return;
     }
   }
@@ -210,21 +216,19 @@ function localAB(frames, sh, W, px, py, a0, b0) {
     const a = a0 + LOC_DA[k];
     const b = b0 + LOC_DB[k];
     if (a * a + b * b > MAX_AB2) continue;
-    const dd = LOC_DD[k];
-    const pen = D_PEN_255 * dd;
-    const mn = minNN8(frames, sh, W, px, py, a, b, bestSc + pen);
+    const pen = LOC_PENALTY[k];
+    const mn = minNN8(phaseFrames, W, px, py, a, b, bestSc + pen);
     const sc = mn - pen;
     if (sc > bestSc) {
-      bestSc = sc; bestA = a; bestB = b; bestMn = mn; bestDd = dd;
+      bestSc = sc; bestA = a; bestB = b; bestMn = mn;
     }
   }
   if (bestMn < 215) {
-    bestMn = minBilin8(frames, sh, W, px, py, bestA, bestB, 0);
+    bestMn = minBilin8(phaseFrames, W, px, py, bestA, bestB, 0);
   }
   LOC_RES.a = bestA;
   LOC_RES.b = bestB;
   LOC_RES.mn = bestMn * INV255;
-  LOC_RES.dd = bestDd;
 }
 
 const RC_RES = { x: 0, y: 0 };
@@ -256,10 +260,12 @@ function normAng(d) {
 }
 
 function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion = false) {
+  if (Date.now() >= deadline) return [];
   const ds = 5;
   const wTan = followMotion ? 3 : 5;
   const wJmp = followMotion ? 40 : 14;
-  const img0 = frames[sh & 15];
+  const phaseFrames = T_OFF.map((offset) => frames[(sh + offset) & 15]);
+  const img0 = phaseFrames[N_CHECK - 1];
   let x = 29.5 + 60.0 * startIdx;
   let y = dir === 1 ? 0.0 : RH - 1.0;
   let th = dir === 1 ? Math.PI * 0.5 : -Math.PI * 0.5;
@@ -270,8 +276,8 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
     th = Math.atan2(RC_RES.y - y, RC_RES.x - x);
     x = RC_RES.x; y = RC_RES.y;
   }
-  const init = initAB(frames, sh, W, x, y);
-  let beam = [{ c: 0, x, y, th, a: init.a, b: init.b, da: 0, db: 0, st: 0, bx: 0, by: 0, bt: 0, ba: 0, bb: 0 }];
+  const init = initAB(phaseFrames, W, x, y);
+  let beam = [{ c: 0, x, y, th, a: init.a, b: init.b, da: 0, db: 0, st: 0, key: 0 }];
   const bestDest = new Float32Array(12);
   for (let i = 0; i < 12; i++) bestDest[i] = 1e9;
   let minDestCost = 1e9;
@@ -279,7 +285,7 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
   const syArr = new Float64Array(DTHS.length);
 
   for (let step = 0; step < 320; step++) {
-    if ((step & 7) === 0 && Date.now() >= deadline) break;
+    if (Date.now() >= deadline) break;
     const bLen = beam.length;
     if (bLen === 0) break;
     const nxt = [];
@@ -301,9 +307,11 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
       const pa = ca + 0.5 * cda;
       const pb = cb + 0.5 * cdb;
       let seen = 0;
+      const cosHeading = Math.cos(cth), sinHeading = Math.sin(cth);
       for (let di = 0; di < DTHS.length; di++) {
-        const nth = cth + DTHS[di];
-        const dx = Math.cos(nth), dy = Math.sin(nth);
+        const cosTurn = STEER_COS[di], sinTurn = STEER_SIN[di];
+        const dx = cosHeading * cosTurn - sinHeading * sinTurn;
+        const dy = sinHeading * cosTurn + cosHeading * sinTurn;
         const px = cx + ds * dx;
         const py = cy + ds * dy;
         if (px < 4 || px >= W - 4 || py < 2 || py >= RH - 2) continue;
@@ -323,7 +331,7 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
         const adth = normAng(ath - cth);
         if (Math.abs(adth) > 1.45) continue;
 
-        localAB(frames, sh, W, rx, ry, pa, pb);
+        localAB(phaseFrames, W, rx, ry, pa, pb);
         const na = LOC_RES.a, nb = LOC_RES.b, mn = LOC_RES.mn;
         const nearEnd = dir === 1 ? (ry > RH - 42) : (ry < 42);
         let dc;
@@ -332,9 +340,9 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
         } else {
           const mx = 0.5 * (cx + rx), my = 0.5 * (cy + ry);
           const ma = 0.5 * (ca + na), mb = 0.5 * (cb + nb);
-          let mmn = minNN8(frames, sh, W, mx, my, ma, mb, 0) * INV255;
+          let mmn = minNN8(phaseFrames, W, mx, my, ma, mb, 0) * INV255;
           if (mmn < 0.72) {
-            mmn = minBilin8(frames, sh, W, mx, my, ma, mb, 0) * INV255;
+            mmn = minBilin8(phaseFrames, W, mx, my, ma, mb, 0) * INV255;
           }
           // The extra phases penalize changes away from the predicted motion at a crossing.
           const da = na - (followMotion ? pa : ca);
@@ -352,7 +360,7 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
         nxt.push({
           c: nc, x: rx, y: ry, th: ath, a: na, b: nb,
           da: 0.5 * cda + 0.5 * nda, db: 0.5 * cdb + 0.5 * ndb, st: st + 1,
-          bx: 0, by: 0, bt: 0, ba: 0, bb: 0
+          key: 0
         });
       }
     }
@@ -365,13 +373,14 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
       const bt = Math.round(s.th * 2.0);
       const ba = Math.round(s.a * 3.57);
       const bb = Math.round(s.b * 3.57);
+      // Pack the five bins into one key for the duplicate check.
+      const key = bx | (by << 8) | ((bt + 8) << 15) | ((ba + 8) << 19) | ((bb + 8) << 23);
       let dup = false;
       for (let q = 0; q < beam.length; q++) {
-        const o = beam[q];
-        if (bx === o.bx && by === o.by && bt === o.bt && ba === o.ba && bb === o.bb) { dup = true; break; }
+        if (key === beam[q].key) { dup = true; break; }
       }
       if (dup) continue;
-      s.bx = bx; s.by = by; s.bt = bt; s.ba = ba; s.bb = bb;
+      s.key = key;
       beam.push(s);
       if (beam.length >= beamW) break;
     }
@@ -384,11 +393,10 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, followMotion =
   return out;
 }
 
-function solveFromFrames(frames, W, bulb) {
+function solveFromFrames(frames, W, bulb, captureMs) {
   const t0 = Date.now();
-  const hardEnd = t0 + 1260;
-  // Leave time for two reverse traces even if the forward search uses its full budget.
-  const forwardEnd = t0 + 850;
+  const hardEnd = t0 + Math.max(0, ROUND_BUDGET_MS - captureMs);
+  let baseTraceMs = 0;
   const scores = new Float64Array(12);
   const votes = new Int32Array(12);
   const phaseLogs = [];
@@ -415,14 +423,24 @@ function solveFromFrames(frames, W, bulb) {
 
   // Try four base phases covering all 16 frames.
   for (let si = 0; si < BASE_SHIFTS.length; si++) {
-    if (Date.now() >= forwardEnd) break;
+    const start = Date.now();
+    const phasesLeft = BASE_SHIFTS.length - si;
+    // Give the remaining frame phases a share of the forward time on slow runners.
+    const timeLeft = hardEnd - MIN_REVERSE_MS - start;
+    if (timeLeft <= 0) break;
+    const phaseBudget = Math.min(timeLeft, Math.ceil(timeLeft / phasesLeft) + 65);
+    const beamWidth = si > 0 && baseTraceMs / si > 180 ? 7 : 10;
     const sh = BASE_SHIFTS[si];
-    const result = traceBase(frames, sh, W, bulb, 1, 10, forwardEnd);
+    const result = traceBase(frames, sh, W, bulb, 1, beamWidth, start + phaseBudget);
+    baseTraceMs += Date.now() - start;
     if (result.length > 0) bestBaseCost = Math.min(bestBaseCost, result[0].c);
     addRes(`F${sh}`, result);
   }
 
   const baseVotes = votes.slice();
+  const typicalTraceMs = baseTraceMs / Math.max(1, ran);
+  const reverseReserve = Math.min(MAX_REVERSE_RESERVE_MS, Math.max(MIN_REVERSE_MS, typicalTraceMs * 0.95));
+  const forwardEnd = hardEnd - reverseReserve;
   const costlyBaseTraces = bestBaseCost > 75;
   // When all base traces are costly, try motion consistency earlier.
   const extraShifts = costlyBaseTraces ? COSTLY_TRACE_SHIFTS : EXTRA_SHIFTS;
@@ -430,7 +448,7 @@ function solveFromFrames(frames, W, bulb) {
     let bp = 0;
     for (let p = 1; p < 12; p++) if (scores[p] > scores[bp]) bp = p;
     if (ei >= 1 && votes[bp] >= 4) break;
-    if (Date.now() > forwardEnd - 65) break;
+    if (Date.now() + Math.max(65, typicalTraceMs * 0.45) >= forwardEnd) break;
     const sh = extraShifts[ei];
     const followMotion = ei > 0 || costlyBaseTraces || baseVotes[bp] >= 3;
     addRes(`F${sh}`, traceBase(frames, sh, W, bulb, 1, 12, forwardEnd, followMotion));
@@ -443,6 +461,7 @@ function solveFromFrames(frames, W, bulb) {
   const reverseMisses = new Uint8Array(12);
 
   function verify(plug, shift, deadline, followMotion = false) {
+    if (Date.now() >= deadline) return;
     const rev = traceBase(frames, shift, W, plug, -1, 10, deadline, followMotion);
     const match = rev.find((result) => result.p === bulb);
     if (match) {
@@ -455,15 +474,23 @@ function solveFromFrames(frames, W, bulb) {
     bwdLogs.push(`${plug + 1}@${shift}${followMotion ? 'm' : ''}:${match ? match.c.toFixed(0) : '-'}`);
   }
 
-  verify(leader, 0, t0 + 1030);
-  if (scores[runnerUp] > 0) verify(runnerUp, 0, t0 + 1130);
-
   const leaderHasMajority = baseVotes[leader] >= 3;
-  if (Date.now() < hardEnd - 95 && !reverseHits[leader]) {
-    if (reverseHits[runnerUp] || leaderHasMajority) {
-      verify(leader, 9, hardEnd);
-    } else if (scores[runnerUp] > 0) {
-      verify(runnerUp, 0, hardEnd, true);
+  const hasRunnerUp = scores[runnerUp] > 0;
+  const reverseStart = Date.now();
+  const reverseTime = hardEnd - reverseStart;
+  const canCheckBoth = hasRunnerUp && reverseTime >= 1.65 * typicalTraceMs;
+  if (scores[leader] > 0 && reverseTime >= Math.min(MIN_REVERSE_MS, typicalTraceMs)) {
+    // Give a single trace the full slot when two partial traces would fit poorly.
+    const leaderEnd = canCheckBoth ? hardEnd - Math.max(MIN_REVERSE_MS, typicalTraceMs) : hardEnd;
+    verify(leader, 0, leaderEnd);
+    if (canCheckBoth) verify(runnerUp, 0, hardEnd);
+
+    if (hardEnd - Date.now() >= Math.max(MIN_REVERSE_MS, typicalTraceMs) && !reverseHits[leader]) {
+      if (reverseHits[runnerUp] || leaderHasMajority || !hasRunnerUp) {
+        verify(leader, 9, hardEnd);
+      } else {
+        verify(runnerUp, 0, hardEnd, true);
+      }
     }
   }
 
@@ -479,15 +506,17 @@ function solveFromFrames(frames, W, bulb) {
 
 function solve(challenge) {
   if (STATE_DONE) { challenge.wait(100); return; }
+  const start = Date.now();
   const f = challenge.observe();
   if (STATE_BULB < 0) {
     STATE_BULB = detectBulb(f.width, f.height, f.pixels);
     STATE_W = f.width;
   }
   STATE_FRAMES.push(extractFrame(f.width, f.height, f.pixels));
+  STATE_CAPTURE_MS += Date.now() - start;
   const idx = STATE_FRAMES.length;
   if (idx >= SAMPLE_TIMES.length || challenge.remaining < 3500) {
-    const res = solveFromFrames(STATE_FRAMES, STATE_W, STATE_BULB);
+    const res = solveFromFrames(STATE_FRAMES, STATE_W, STATE_BULB, STATE_CAPTURE_MS);
     challenge.log({
       b: STATE_BULB + 1,
       p: res.plug + 1,
