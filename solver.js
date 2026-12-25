@@ -422,6 +422,8 @@ function solveFromFrames(frames, W, bulb) {
   for (let p = 0; p < 12; p++) if (p !== bestP && scores[p] > secondSc) { secondSc = scores[p]; secondP = p; }
 
   const bwdLogs = [];
+  let leaderMissedBulb = false;
+  let runnerUpFoundBulb = false;
   if (scores[bestP] > 0 && Date.now() < t0 + 940) {
     const cands = secondP >= 0 && secondSc > 0 ? [bestP, secondP] : [bestP];
     for (let ci = 0; ci < cands.length; ci++) {
@@ -430,6 +432,10 @@ function solveFromFrames(frames, W, bulb) {
       const rev = traceBase(frames, 0, W, cp, -1, 10, 5.0, 14.0, 5.0, hardEnd);
       let rc = -1;
       for (let j = 0; j < rev.length; j++) if (rev[j].p === bulb) { rc = rev[j].c; break; }
+      // Distinguish a completed trace to a different bulb from a trace
+      // that found no endpoint. Only the first is evidence against this plug.
+      if (cp === bestP) leaderMissedBulb = rev.length > 0 && rc < 0;
+      else runnerUpFoundBulb = rev.length > 0 && rev[0].p === bulb;
       if (rc >= 0) {
         scores[cp] += Math.exp(-rc * 0.025) * (rev[0].p === bulb ? 1.0 : 0.4);
         bwdLogs.push(`${cp + 1}:${rc.toFixed(0)}`);
@@ -437,7 +443,10 @@ function solveFromFrames(frames, W, bulb) {
         bwdLogs.push(`${cp + 1}:-`);
       }
     }
-    for (let p = 1; p < 12; p++) if (scores[p] > scores[bestP]) bestP = p;
+    if (leaderMissedBulb && runnerUpFoundBulb) {
+      scores[bestP] *= 0.5;
+    }
+    for (let p = 0; p < 12; p++) if (scores[p] > scores[bestP]) bestP = p;
   }
 
   return { plug: bestP, ran, ms: Date.now() - t0, phaseLogs, bwdLogs };

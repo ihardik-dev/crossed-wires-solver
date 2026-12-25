@@ -3,7 +3,7 @@
 //   node bench_quickjs.mjs                 (runs all rounds in verified_labels.json)
 //   node bench_quickjs.mjs --batch v13     (filter by batch: init, v10.1, v11, v12, v13)
 //   node bench_quickjs.mjs --limit 10      (run first N rounds)
-//   node bench_quickjs.mjs --id 2586cbb3   (filter by ID prefix)
+//   node bench_quickjs.mjs --id 2586cbb3  (filter by ID prefix, repeat for multiple rounds)
 //   node bench_quickjs.mjs --solver foo.js (test an alternate solver file)
 //
 // Needs only sharp + quickjs-emscripten-core (no Chromium, no SetOfEyes login, no quota).
@@ -22,7 +22,11 @@ function getArg(flag, fallback = null) {
 
 const solverPath = getArg('--solver', 'solver.js');
 const batchFilter = getArg('--batch');
-const idFilter = getArg('--id');
+const idFilters = args.flatMap((arg, i) => arg === '--id' ? [args[i + 1]] : []);
+if (idFilters.some((id) => !id || id.startsWith('--'))) {
+  console.error('Supply a round ID or prefix after each --id.');
+  process.exit(1);
+}
 const limit = Number(getArg('--limit', '0'));
 
 const source = readFileSync(solverPath, 'utf8');
@@ -35,7 +39,7 @@ if (byteLen > 65536) {
 const labels = JSON.parse(readFileSync('verified_labels.json', 'utf8'));
 let ids = Object.keys(labels).filter((id) => {
   if (batchFilter && labels[id].batch !== batchFilter) return false;
-  if (idFilter && !id.startsWith(idFilter)) return false;
+  if (idFilters.length && !idFilters.some((prefix) => id.startsWith(prefix))) return false;
   return existsSync(join('verified', id, 'ms0.png'));
 });
 if (limit > 0) ids = ids.slice(0, limit);
@@ -70,12 +74,20 @@ async function runOne(id) {
   rt.setMemoryLimit(32 * 1024 * 1024); // 32 MiB real sandbox limit
   const vm = rt.newContext();
 
-  const tStart = Date.now();
+  const tStart = performance.now();
+  const deadline = tStart + 1500;
   let curTime = 0;
   let clicked = null;
-  let logs = [];
+  const logs = [];
   let waitMs = 0;
   let deadlineExceeded = false;
+  let makeU8C;
+  let solveFn;
+  rt.setInterruptHandler(() => {
+    if (performance.now() < deadline) return false;
+    deadlineExceeded = true;
+    return true;
+  });
 
   try {
     const evalRes = vm.evalCode(source, solverPath);
@@ -97,11 +109,11 @@ async function runOne(id) {
       makeU8CRes.error.dispose();
       throw new Error(String(err));
     }
-    const makeU8C = makeU8CRes.value;
+    makeU8C = makeU8CRes.value;
 
-    const solveFn = vm.getProp(vm.global, 'solve');
+    solveFn = vm.getProp(vm.global, 'solve');
     for (let step = 0; step < 200 && clicked === null; step++) {
-      if (Date.now() - tStart > 1500) {
+      if (performance.now() >= deadline) {
         deadlineExceeded = true;
         break;
       }
@@ -168,18 +180,27 @@ async function runOne(id) {
         break;
       }
     }
-    solveFn.dispose();
-    makeU8C.dispose();
+  } catch (error) {
+    if (!deadlineExceeded) throw error;
   } finally {
+    solveFn?.dispose();
+    makeU8C?.dispose();
     vm.dispose();
     rt.dispose();
   }
 
-  return { clicked, logs, elapsedMs: Date.now() - tStart, deadlineExceeded };
+  const elapsed = performance.now() - tStart;
+  return {
+    clicked,
+    logs,
+    elapsedMs: Math.round(elapsed),
+    deadlineExceeded: deadlineExceeded || elapsed >= 1500,
+  };
 }
 
-let trueOk = 0, trueTot = 0;
-let falseAvoided = 0, falseTot = 0;
+const trueTot = ids.filter((id) => 'truePlug' in labels[id]).length;
+const falseTot = ids.length - trueTot;
+let trueOk = 0, falseAvoided = 0;
 let timeouts = 0, errors = 0;
 
 for (const id of ids) {
@@ -194,13 +215,11 @@ for (const id of ids) {
     const p = res.clicked.plug;
     let status = '';
     if ('truePlug' in lbl) {
-      trueTot++;
       const ok = p === lbl.truePlug;
       if (ok) trueOk++;
       status = ok ? 'PASS  ' : 'MISS  ';
       console.log(`${status} ${id} [${lbl.batch}] pred=P${p + 1} true=P${lbl.truePlug + 1} ${res.elapsedMs}ms ${JSON.stringify(res.logs)}`);
     } else {
-      falseTot++;
       const avoided = p !== lbl.falsePlug;
       if (avoided) falseAvoided++;
       status = avoided ? 'AVOID ' : 'SAME! ';
