@@ -14,7 +14,7 @@ const digest = createHash('sha256').update(code).digest('hex');
 const cache = '.setofeyes';
 const work = join(cache, 'practice-' + digest.slice(0,16));
 const local = join(work,cache);
-mkdirSync(local,{recursive:true});
+mkdirSync(join(local,'samples'),{recursive:true});
 const log = join(work,'practice.jsonl');
 const known = new Set(readdirSync(join(cache,'samples')).map(file=>file.slice(0,16)));
 const read = path => JSON.parse(readFileSync(path,'utf8'));
@@ -25,12 +25,23 @@ writeFileSync(join(work,'solver.js'),code);
 console.log('Frozen SHA256',digest);
 for(let i=0;i<count;i++){
   if (!readFileSync(join(work,'solver.js')).equals(code)) throw Error('Candidate changed');
+  const before = new Set(readdirSync(join(local,'samples')));
   const result = spawnSync(process.execPath,[resolve('.sdk/cli.mjs'),'verify'],{
     cwd:work, encoding:'utf8', timeout:90000
   });
   if(result.error)throw result.error;
   const line=result.stdout.trim().split(/\r?\n/).at(-1);
-  if(!line?.startsWith('{'))throw Error(result.stderr.trim() || 'No practice response');
+  if(!line?.startsWith('{')) {
+    const added = readdirSync(join(local,'samples')).filter(f=>!before.has(f));
+    if (/Time limit reached/.test(result.stderr) && added.length===1) {
+      const id=added[0].slice(0,16);
+      appendFileSync(log,JSON.stringify({id,timeout:true,fresh:!known.has(id),digest})+'\n');
+      known.add(id);
+      console.log('Timeout',i+1);
+      continue;
+    }
+    throw Error(result.stderr.trim() || 'No practice response');
+  }
   const row=JSON.parse(line);
   if (!/^[a-f0-9]{16}$/.test(row.id) || typeof row.correct!=='boolean' ||
       !Number.isInteger(row.answer) || row.answer<0 || row.answer>=12 ||

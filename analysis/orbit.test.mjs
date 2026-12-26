@@ -46,3 +46,24 @@ for (const version of [20,21,22]) {
     assert.ok(result.phaseLogs.some(s=>String(s).startsWith('partial@')));
   });
 }
+
+const v23=runInNewContext(readFileSync('solver-v23.js','utf8')+
+  '\n;({walk,overlap,indexPath,findLight,strip})',{});
+test('v23 matches opposite directions only when spatial and motion coordinates agree',()=>{
+  const point={x:40,y:90,u:1,v:0,a:-4,b:3};
+  const bins=v23.indexPath(point);
+  assert.equal(v23.overlap(bins,point),0);
+  assert.equal(v23.overlap(bins,{...point,u:-1}),1);
+  assert.equal(v23.overlap(bins,{...point,u:-1,a:5}),0);
+  assert.equal(v23.overlap(bins,{...point,u:-1,y:100}),0);
+});
+
+test('v23 detects the active column and traces a synthetic wire in both directions',()=>{
+  const pixels=new Uint32Array(W*560);
+  pixels[40*W+630]=0xff33ddff;
+  for(let y=80;y<446;y++)pixels.fill(cyan,y*W+628,y*W+632);
+  const image={pixels:new Uint8ClampedArray(pixels.buffer),width:W};
+  const frames=Array(16).fill(v23.strip(image));
+  assert.equal(v23.findLight(image),10);
+  for(const d of [1,-1])assert.equal(v23.walk(frames,W,10,d,6,4,0,1,Infinity).plug,10);
+});
