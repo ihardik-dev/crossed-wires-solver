@@ -7,6 +7,8 @@ import { loadSuites } from './suites.mjs';
 
 const solver='solver-v22.js';
 const digest=createHash('sha256').update(readFileSync(solver)).digest('hex');
+const normalizedDigest=createHash('sha256').update(
+  readFileSync(solver,'utf8').replaceAll('\r\n','\n')).digest('hex');
 const file=join('.setofeyes','practice-'+digest.slice(0,16),'practice.jsonl');
 const labels={}, failures=[];
 const ids=new Set(Object.entries(loadSuites()).filter(([name])=>name!=='holdout')
@@ -33,5 +35,5 @@ console.log({attempts,passes,incorrect:attempts-passes-failures.length,timeouts:
 if(process.argv.includes('--export')){
   if(attempts!==100)throw Error('Expected exactly 100 fresh attempts');
   writeFileSync('holdout_labels.json',JSON.stringify(labels,null,2)+'\n');
-  writeFileSync('holdout_results.json',JSON.stringify({solver,digest,attempts,passes,timeouts:failures},null,2)+'\n');
+  writeFileSync('holdout_results.json',JSON.stringify({solver,digest,normalizedDigest,attempts,passes,timeouts:failures},null,2)+'\n');
 }

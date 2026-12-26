@@ -1,11 +1,6 @@
-// Crossed Wires — $0-Inference 16-Frame Ultra-Fast Elliptical Wave-Beam Solver (v17)
-// 16 frames spaced 200ms apart (3.0s of 30s clock, C-memcpy ROI slices).
-// Pure-integer unrolled 8-frame ellipse matcher (compact minRaw8 helper for fast QuickJS dispatch),
-// max-step crossing-jump ranking (eff = sumCost + 4*maxDc) with properly-scaled raw sumCost for
-// exponential quality/reverse weighting (exp(-raw*0.025)), slow-round gearshift (beamW=7, ds=5.5),
-// 4-6 normal orthogonal forward phases [0,9,4,13,2,6] + round-robin 4-shift [0,9,4,13] reverse
-// verification across top-3 candidate plugs. Zero skeleton, $0 cost.
-
+// Crossed Wires v26 (Step 2) | v25 strict 1050ms budget + v23 independent bidirectional partial-path consensus.
+// Crossed Wires v25 (Step 1) | Timeout-hardened v22: uncapped captureMs deduction, SDK headroom, per-step deadline checks.
+// Based on v22 | 16-frame motion tracking in mean wire coordinates.
 const ROI_Y0 = 78;
 const ROI_Y1 = 447;
 const RH = ROI_Y1 - ROI_Y0 + 1; // 370
@@ -78,8 +73,8 @@ const STEER_COS = DTHS.map((a) => Math.cos(a));
 const STEER_SIN = DTHS.map((a) => Math.sin(a));
 const MAX_AB2 = 1.38 * 1.38;
 const MAX_TRACE_COST = 200;
-const ROUND_BUDGET_MS = 1280;
-const MAX_CAPTURE_DEDUCT_MS = 350;
+const ROUND_BUDGET_MS = 1050;
+// Reserve ~450ms total for unmeasured SDK setup + frame transfer + teardown.
 const MAX_DC_W = 4.0;
 
 const STATE_FRAMES = [];
@@ -113,57 +108,84 @@ function extractFrame(width, height, pixels) {
   return u32.slice(ROI_Y0 * width, (ROI_Y1 + 1) * width);
 }
 
+// A solid wire pixel already scores 389, so it cannot lower the running minimum.
+const SOLID_WIRE = 0xfff2e37c;
+
 // Unrolled integer NN raw alpha (0..389) over 8 frames
 function minRaw8(f0, f1, f2, f3, f4, f5, f6, f7, W, wm1, hm1, px, py, a, b, cutoff) {
   let mn = 389, qx, qy, c, g, bch, raw;
 
   qx = (px + a * SA0 + b * SB0 + 0.5) | 0; qy = (py + a * TA0 + b * TB0 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f0[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f0[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA1 + b * SB1 + 0.5) | 0; qy = (py + a * TA1 + b * TB1 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f1[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f1[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA2 + b * SB2 + 0.5) | 0; qy = (py + a * TA2 + b * TB2 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f2[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f2[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA3 + b * SB3 + 0.5) | 0; qy = (py + a * TA3 + b * TB3 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f3[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f3[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA4 + b * SB4 + 0.5) | 0; qy = (py + a * TA4 + b * TB4 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f4[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f4[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA5 + b * SB5 + 0.5) | 0; qy = (py + a * TA5 + b * TB5 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f5[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f5[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA6 + b * SB6 + 0.5) | 0; qy = (py + a * TA6 + b * TB6 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f6[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  c = f6[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
+  }
 
   qx = (px + a * SA7 + b * SB7 + 0.5) | 0; qy = (py + a * TA7 + b * TB7 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f7[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
-  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-  raw = g + bch - 80; if (raw < mn) mn = raw;
+  c = f7[qy * W + qx];
+  if (c !== SOLID_WIRE) {
+    g = (c >>> 8) & 255; if (g <= 75) return 0;
+    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+    raw = g + bch - 80; if (raw < mn) mn = raw;
+  }
   return mn;
 }
 
@@ -199,6 +221,7 @@ function sampNNRaw(arr, W, x, y) {
   const qx = (x + 0.5) | 0, qy = (y + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx >= W || qy >= RH) return 0;
   const c = arr[qy * W + qx];
+  if (c === SOLID_WIRE) return 389;
   const g = (c >>> 8) & 255;
   if (g <= 75) return 0;
   const bch = (c >>> 16) & 255;
@@ -294,7 +317,7 @@ function normAng(d) {
   return d;
 }
 
-function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5) {
+function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5, partial = null) {
   if (Date.now() >= deadline) return [];
   const phaseFrames = T_OFF.map((offset) => frames[(sh + offset) & 15]);
   const f0 = phaseFrames[0], f1 = phaseFrames[1], f2 = phaseFrames[2], f3 = phaseFrames[3];
@@ -321,13 +344,19 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5) {
   const syArr = new Float64Array(DTHS.length);
 
   for (let step = 0; step < 320; step++) {
-    if ((step & 3) === 0 && Date.now() >= deadline) break;
+    if (Date.now() >= deadline) break;
     const bLen = beam.length;
     if (bLen === 0) break;
     const nxt = [];
     for (let bi = 0; bi < bLen; bi++) {
       const s = beam[bi];
       const cx = s.x, cy = s.y, cth = s.th, ca = s.a, cb = s.b, cda = s.da, cdb = s.db, st = s.st;
+      // Track the closest approach to the plug row for interrupted searches.
+      // Only use this estimate if no phase ever reaches a terminal.
+      if (partial && cy > partial.y) {
+        partial.y = cy;
+        partial.x = cx;
+      }
       const done = dir === 1 ? (cy >= RH - 14) : (cy <= 14);
       if (done) {
         const oidx = ((cx - 29.5) / 60.0 + 0.5) | 0;
@@ -429,98 +458,356 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5) {
   return out;
 }
 
-function solveFromFrames(frames, W, bulb, captureMs) {
-  const t0 = Date.now();
-  const hardEnd = t0 + Math.max(780, ROUND_BUDGET_MS - Math.min(captureMs, MAX_CAPTURE_DEDUCT_MS));
-  const scores = new Float64Array(12);
-  const votes = new Int32Array(12);
-  const phaseLogs = [];
-  const bwdLogs = [];
-  let ran = 0;
-  let completedFwd = 0;
-  let emptyStreak = 0;
-  let fwdMs = 0;
+// A node represents a point on the time-averaged wire. Its horizontal
+// displacement is a*sin(t)+b*cos(t), and vertical displacement is
+// ratio*(a*cos(t)-b*sin(t)). Motion coordinates here are in pixels.
+const ratio = 7.5/9.5;
+const sn = Array.from({length:16}, (_,i) => Math.sin(i*Math.PI/8));
+const cs = Array.from({length:16}, (_,i) => Math.cos(i*Math.PI/8));
+const turns = [0, -0.47, 0.47, -0.94, 0.94];
+const turnSin = turns.map(Math.sin), turnCos = turns.map(Math.cos);
 
-  function addRes(tag, res) {
-    ran++;
-    if (res.length > 0) {
-      completedFwd++;
-      emptyStreak = 0;
-      votes[res[0].p]++;
-      const c0 = res[0].c;
-      for (let j = 0; j < res.length; j++) {
-        const wVote = j === 0 ? 1.0 : 0.0;
-        const wRel = Math.exp(-(res[j].c - c0) * 0.14);
-        // Use raw cumulative sumCost (not eff=sumCost+4*maxDc) so exponential quality scale stays balanced.
-        const wQual = Math.exp(-res[j].r * 0.025);
-        scores[res[j].p] += wQual * (0.65 * wVote + 0.35 * wRel);
+// Project the cross-section offsets onto the constant, sine and cosine
+// components. The inverse rotation converts these to orbit corrections.
+function advance(frames, W, s, dx, dy, stride, count, phase) {
+  const x = s.x+stride*dx, y = s.y+stride*dy;
+  if (x<4 || x>W-5 || y<3 || y>RH-4) return null;
+  const nx = -dy, ny = dx;
+  const a = s.a+s.da, b = s.b+s.db;
+  let z=0, u=0, v=0, missing=0;
+  const gap=16/count;
+  // A projected point outside the image must not wrap to another row.
+  const ox=nx*1.8, oy=ny*1.8;
+  for(let j=0;j<count;j++){
+    const i=(phase+j*gap)&15;
+    const si=sn[i], co=cs[i], img=frames[i];
+    const px=x+a*si+b*co+0.5, py=y+ratio*(a*co-b*si)+0.5;
+    if(px<3 || px>=W-3 || py<3 || py>=RH-3)return null;
+    const m=(img[(py|0)*W+(px|0)]>>>8)&255;
+    const l=(img[((py-oy)|0)*W+((px-ox)|0)]>>>8)&255;
+    const r=(img[((py+oy)|0)*W+((px+ox)|0)]>>>8)&255;
+    let d=(r-l)*0.007;
+    if(m<105){
+      if(l<105 && r<105) {
+        if(++missing>count*0.375) return null;
+      } else d*=1.75;
+    }
+    z+=d; u+=d*si; v+=d*co;
+  }
+  const inv=2/(count*(nx*nx+ratio*ratio*ny*ny));
+  const da=s.da+(u*nx+v*ny*ratio)*inv;
+  const db=s.db+(v*nx-u*ny*ratio)*inv;
+  const na=s.a+da, nb=s.b+db;
+  if(na*na+nb*nb>155)return null;
+  z/=count;
+  const rx=x+z*nx, ry=y+z*ny;
+  const vx=rx-s.x, vy=ry-s.y;
+  const len=Math.sqrt(vx*vx+vy*vy);
+  const bend=1-(vx*s.dx+vy*s.dy)/len;
+  if(bend>1.2)return null;
+  // Evaluate the fitted path at the endpoint and halfway along the step.
+  let loss=0, worst=0;
+  for(let j=0;j<count;j++){
+    const i=(phase+j*gap)&15;
+    const si=sn[i], co=cs[i], img=frames[i];
+    const px=rx+na*si+nb*co+0.5, py=ry+ratio*(na*co-nb*si)+0.5;
+    const mx=px-0.5*(vx+da*si+db*co), my=py-0.5*(vy+ratio*(da*co-db*si));
+    if(px<1 || px>=W-1 || py<1 || py>=RH-1)return null;
+    const g=(img[(py|0)*W+(px|0)]>>>8)&255;
+    const h=(img[(my|0)*W+(mx|0)]>>>8)&255;
+    const err=(g<200?(200-g)*0.006:0)+(h<180?(180-h)*0.006:0);
+    loss+=err;
+    if(err>worst)worst=err;
+  }
+  const accel=(da-s.da)*(da-s.da)+(db-s.db)*(db-s.db);
+  const dc=loss*26/count+worst*1.8+bend*9+0.32*accel+0.08*(da*da+db*db);
+  return {x:rx,y:ry,a:na,b:nb,dx:vx/len,dy:vy/len,da:0.55*da+0.35*s.da,db:0.55*db+0.35*s.db,
+    cost:s.cost+dc,peak:Math.max(dc,s.peak)};
+}
+
+function orbitTrace(frames,W,start,dir,deadline,width=5,stride=5,count=8,phase=0,partial=null){
+  const origin=29.5+60*start;
+  let beam=[{x:origin,y:dir===1?5:RH-6,dx:0,dy:dir,a:0,b:0,da:0,db:0,cost:0,peak:0}];
+  const ends=[];
+  let best=Infinity;
+  for(let step=0;step<340 && beam.length;step++){
+    if(Date.now()>=deadline)break;
+    const next=[];
+    for(const s of beam){
+      if(Date.now()>=deadline)break;
+      if(partial && s.y>partial.y){partial.y=s.y;partial.x=s.x;}
+      if(dir===1?s.y>RH-32:s.y<32){
+        const p=Math.round((s.x-29.5)/60);
+        if(p>=0 && p<12 && Math.abs(s.x-29.5-60*p)<19){
+          const c=s.cost+3*s.peak;
+          if(!ends[p]||c<ends[p].c)ends[p]={p,c,r:s.cost,steps:step};
+          if(c<best)best=c;
+        }
+        continue;
       }
-      phaseLogs.push(`${tag}:${res[0].p + 1}@${res[0].c.toFixed(0)}`);
-    } else {
-      emptyStreak++;
-      phaseLogs.push(`${tag}:-`);
+      if(step>8 && (dir===1?s.y<16:s.y>RH-16))continue;
+      for(let j=0;j<turns.length;j++){
+        const dx=s.dx*turnCos[j]-s.dy*turnSin[j];
+        const dy=s.dx*turnSin[j]+s.dy*turnCos[j];
+        const n=advance(frames,W,s,dx,dy,stride,count,phase);
+        if(n && n.cost<best+20 && n.cost<420)next.push(n);
+      }
+    }
+    next.sort((a,b)=>a.cost-b.cost);
+    beam=[];
+    outer:for(const n of next){
+      for(const q of beam){
+        const x=n.x-q.x,y=n.y-q.y,a=n.a-q.a,b=n.b-q.b;
+        if(x*x+y*y<6 && a*a+b*b<3 && n.dx*q.dx+n.dy*q.dy>0.89)continue outer;
+      }
+      beam.push(n);
+      if(beam.length===width)break;
+    }
+  }
+  return ends.filter(Boolean).sort((a,b)=>a.c-b.c);
+}
+
+// --- v23 bidirectional partial-path engine (reuses v25 ROI frames, RH=370) ---
+const V23_ASPECT = 0.81;
+const V23_N = 16;
+const V23_SIN = [], V23_COS = [];
+for (let i = 0; i < V23_N; i++) {
+  V23_SIN.push(Math.sin(2 * Math.PI * i / V23_N));
+  V23_COS.push(Math.cos(2 * Math.PI * i / V23_N));
+}
+const V23_FAN = [0, -0.54, 0.54, -1.08, 1.08];
+const V23_LEFT = V23_FAN.map(Math.sin), V23_AHEAD = V23_FAN.map(Math.cos);
+
+function v23Probe(images, w, node, ux, uy, step, offset, skip) {
+  let px = node.x + ux * step, py = node.y + uy * step;
+  const ax = node.a + node.va, by = node.b + node.vb;
+  const dx = -uy * 1.65, dy = ux * 1.65;
+  let sum = 0, s = 0, c = 0, energy = 0, gaps = 0, wide = 0;
+  const n = V23_N / skip;
+  for (let i = offset; i < V23_N; i += skip) {
+    const im = images[i], sn = V23_SIN[i], cs = V23_COS[i];
+    const x = px + ax * cs + by * sn + 0.5, y = py + V23_ASPECT * (by * cs - ax * sn) + 0.5;
+    if (x < 4 || x >= w - 4 || y < 4 || y >= RH - 4) return;
+    const mid = ((im[(y | 0) * w + (x | 0)] >> 8) & 255) - 30;
+    const a = ((im[((y + dy) | 0) * w + ((x + dx) | 0)] >> 8) & 255) - 30;
+    const b = ((im[((y - dy) | 0) * w + ((x - dx) | 0)] >> 8) & 255) - 30;
+    let num = a - b, den = mid + a + b;
+    if (den < 100 && ++gaps > n / 4) return;
+    if (a > 50) {
+      const l = ((im[((y + 2 * dy) | 0) * w + ((x + 2 * dx) | 0)] >> 8) & 255) - 30;
+      num += 2 * l; den += l;
+    }
+    if (b > 50) {
+      const r = ((im[((y - 2 * dy) | 0) * w + ((x - 2 * dx) | 0)] >> 8) & 255) - 30;
+      num -= 2 * r; den += r;
+    }
+    const d = den < 100 ? 0 : 1.65 * num / (den > 760 ? 2 * den : den);
+    if (den > 760) wide++;
+    sum += d; s += d * sn; c += d * cs; energy += d * d;
+  }
+  const lateral = sum / n, sinPart = 2 * s / n, cosPart = 2 * c / n;
+  const scale = 1 / (uy * uy + V23_ASPECT * V23_ASPECT * ux * ux);
+  const da = -(cosPart * uy + sinPart * V23_ASPECT * ux) * scale;
+  const db = (cosPart * V23_ASPECT * ux - sinPart * uy) * scale;
+  const a = ax + da, b = by + db;
+  if (a * a + b * b > 150) return;
+  px -= uy * lateral; py += ux * lateral;
+  const vx = px - node.x, vy = py - node.y, norm = 1 / Math.sqrt(vx * vx + vy * vy);
+  const turn = 1 - (vx * node.u + vy * node.v) * norm;
+  if (turn > 1.05) return;
+  const residual = energy / n - lateral * lateral - (sinPart * sinPart + cosPart * cosPart) / 2;
+  let unsupported = 0;
+  for (let i = offset; i < V23_N; i += skip) {
+    const sn = V23_SIN[i], cs = V23_COS[i];
+    const x = px + a * cs + b * sn + 0.5, y = py + V23_ASPECT * (b * cs - a * sn) + 0.5;
+    const gx = x - 0.5 * (vx + (a - node.a) * cs + (b - node.b) * sn);
+    const gy = y - 0.5 * (vy + V23_ASPECT * ((b - node.b) * cs - (a - node.a) * sn));
+    const im = images[i];
+    if (((im[(y | 0) * w + (x | 0)] >> 8) & 255) < 165) unsupported++;
+    if (((im[(gy | 0) * w + (gx | 0)] >> 8) & 255) < 140) unsupported++;
+  }
+  const cost = turn * 5 + residual * 0.7 + unsupported * 18 / n + 0.20 * (da * da + db * db) +
+    (gaps * 6 + wide * 0.10) / n + 0.03 * ((a - node.a) * (a - node.a) + (b - node.b) * (b - node.b));
+  return { x: px, y: py, u: vx * norm, v: vy * norm, a, b,
+    va: 0.9 * node.va + 0.6 * da, vb: 0.9 * node.vb + 0.6 * db,
+    cost: node.cost + cost, peak: Math.max(node.peak, cost), prev: node };
+}
+
+function v23Walk(images, w, index, dir, step, width, offset, skip, end) {
+  let tip = { x: 29.5 + 60 * index, y: dir > 0 ? 7 : RH - 8, u: 0, v: dir,
+    a: 0, b: 0, va: 0, vb: 0, cost: 0, peak: 0, prev: null };
+  let active = [tip], best = null, value = Infinity, plug = -1;
+  for (let t = 0; t < 300 && active.length; t++) {
+    if (Date.now() >= end) break;
+    const options = [];
+    for (const node of active) {
+      if (Date.now() >= end) break;
+      const distance = dir > 0 ? RH - node.y : node.y;
+      if (distance < 32) {
+        const dest = Math.round((node.x - 29.5) / 60);
+        const score = node.cost + 2 * node.peak;
+        if (dest >= 0 && dest < 12 && Math.abs(node.x - 29.5 - dest * 60) < 20 && score < value) {
+          plug = dest; best = node; value = score;
+        }
+        continue;
+      }
+      if (t > 9 && distance > RH - 20) continue;
+      for (let j = 0; j < V23_FAN.length; j++) {
+        const ux = node.u * V23_AHEAD[j] - node.v * V23_LEFT[j];
+        const uy = node.v * V23_AHEAD[j] + node.u * V23_LEFT[j];
+        const next = v23Probe(images, w, node, ux, uy, step, offset, skip);
+        if (next && next.cost < value && next.cost < 300) options.push(next);
+      }
+    }
+    options.sort((x, y) => x.cost - y.cost);
+    active = [];
+    choose: for (const q of options) {
+      for (const r of active) {
+        if ((q.x - r.x) * (q.x - r.x) + (q.y - r.y) * (q.y - r.y) < 5 &&
+            (q.a - r.a) * (q.a - r.a) + (q.b - r.b) * (q.b - r.b) < 4) continue choose;
+      }
+      active.push(q);
+      if (active.length === width) break;
+    }
+    if (active.length && (active[0].y - tip.y) * dir > 0) tip = active[0];
+  }
+  return { plug, tip: best || tip };
+}
+
+function v23Index(tip) {
+  const bins = [];
+  for (let p = tip; p; p = p.prev) {
+    const k = (p.x >> 4) + 48 * (p.y >> 4);
+    if (!bins[k]) bins[k] = [];
+    bins[k].push(p);
+  }
+  return bins;
+}
+
+function v23Overlap(bins, tip) {
+  let run = 0, longest = 0;
+  for (let q = tip; q; q = q.prev) {
+    const k = ((q.x - 7) >> 4) + 48 * ((q.y - 7) >> 4);
+    let best = 0;
+    for (let r = 0; r <= 48; r += 48) for (let i = k + r; i <= k + r + 1; i++) {
+      const cell = bins[i];
+      if (!cell) continue;
+      for (const p of cell) {
+        const align = -(p.u * q.u + p.v * q.v);
+        if (align < 0.72) continue;
+        const metric = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) +
+          3 * ((p.a - q.a) * (p.a - q.a) + (p.b - q.b) * (p.b - q.b));
+        if (metric < 49) best = Math.max(best, align * (1 - metric / 49));
+      }
+    }
+    run = best > 0 ? run + best : Math.max(0, run - 2);
+    if (run > longest) longest = run;
+  }
+  return longest;
+}
+
+function solveFromFrames(frames,W,bulb,captureMs){
+  const start=Date.now();
+  const deadline=start+Math.max(0,ROUND_BUDGET_MS-captureMs);
+  if(Date.now()>=deadline)return {plug:bulb,ran:0,ms:Date.now()-start,phaseLogs:['budget_exhausted'],bwdLogs:[]};
+  const partial={x:29.5+60*bulb,y:0};
+  const scores=new Float64Array(12);
+  const contradictions=new Uint8Array(12);
+  const matches=new Uint8Array(12);
+  const phaseLogs=[], bwdLogs=[];
+  const rank=()=>Array.from(scores.keys()).filter(p=>scores[p]>0)
+    .sort((a,b)=>scores[b]-scores[a]);
+
+  // Stage 1: v25 mean-coordinate forward orbits (fast anchor)
+  for(const [stride,phase] of [[5,0],[4,1],[6,0]]){
+    if(Date.now()+25>=deadline)break;
+    const res=orbitTrace(frames,W,bulb,1,Math.min(deadline,Date.now()+220),4,stride,8,phase,partial);
+    phaseLogs.push(res.length ? res[0].p+1 : 0);
+    for(const t of res)scores[t.p]+=Math.exp(-(t.c-res[0].c)*0.10)*(0.20+0.8*Math.exp(-t.c*0.008));
+  }
+
+  function check(p,stride,phase){
+    if(Date.now()+25>=deadline)return;
+    const rev=orbitTrace(frames,W,p,-1,Math.min(deadline,Date.now()+210),4,stride,8,phase);
+    bwdLogs.push([p+1,rev.length ? rev[0].p+1 : 0]);
+    if(!rev.length)return;
+    if(rev[0].p===bulb){
+      matches[p]++;
+      scores[p]+=1.2*Math.exp(-rev[0].c*0.008);
+    }else if(rev.some(t=>t.p===bulb))scores[p]+=0.2;
+    else contradictions[p]++;
+  }
+
+  const first=rank()[0];
+  if(first!==undefined)check(first,5,1);
+  if(first!==undefined && contradictions[first])scores[first]*=0.85;
+  const unanimous=first!==undefined && phaseLogs.length===3 && phaseLogs.every(p=>p===first+1);
+
+  // Stage 2: Independent v23 full-16-frame forward trace for cross-family consensus
+  let v23Plug=-1, v23Bins=null, v23Ok=false;
+  if(Date.now()+40<deadline){
+    const f23=v23Walk(frames,W,bulb,1,6,4,0,1,Math.min(deadline,Date.now()+220));
+    v23Plug=f23.plug;
+    v23Bins=v23Index(f23.tip);
+    phaseLogs.push('v23:'+(v23Plug+1));
+    if(v23Plug>=0)scores[v23Plug]+=0.95;
+    if(unanimous && matches[first] && v23Plug===first){
+      // Independent two-family consensus: 99%+ historical precision, fast exit saves CPU
+      v23Ok=true;
     }
   }
 
-  // Stage 1: 4 base orthogonal phases (covers all 16 frames) + up to 2 extra phases [2, 6].
-  // Auto-gearshift to (beamW=7, ds=5.5) when a dense round times out empty so we never fall back to P1!
-  for (let si = 0; si < FWD_SHIFTS.length; si++) {
-    const now = Date.now();
-    const reserveForRev = si >= 4 ? 220 : 90;
-    const timeLeft = hardEnd - reserveForRev - now;
-    if (timeLeft <= 60) break;
-    const phasesLeft = Math.max(1, 4 - si);
-    const phaseBudget = si < 4
-      ? (phasesLeft === 1 ? timeLeft : Math.min(timeLeft, Math.max(260, Math.ceil(timeLeft / phasesLeft) + 140)))
-      : timeLeft;
-    const avgMs = si > 0 ? fwdMs / si : 0;
-    const fastGear = emptyStreak > 0 || avgMs > 240;
-    const beamW = fastGear ? 7 : (si < 4 ? 10 : 9);
-    const ds = fastGear ? 5.5 : 5.0;
-    const sh = FWD_SHIFTS[si];
-    const ts = Date.now();
-    addRes(`F${sh}${fastGear ? 'g' : ''}`, traceBase(frames, sh, W, bulb, 1, beamW, now + phaseBudget, ds));
-    fwdMs += Date.now() - ts;
-  }
-
-  // Safety fallback if every forward phase still missed.
-  if (completedFwd === 0 && Date.now() < hardEnd - 45) {
-    addRes('F0f', traceBase(frames, 0, W, bulb, 1, 7, hardEnd - 25, 6.2));
-  }
-
-  // Stage 2: Round-robin 4-shift [0, 9, 4, 13] reverse verification across top-3 candidate plugs.
-  const top3 = Array.from(scores.keys())
-    .sort((a, b) => scores[b] - scores[a])
-    .filter((p) => scores[p] > 0)
-    .slice(0, 3);
-
-  const avgFwd = fwdMs / Math.max(1, ran);
-  const revHits = new Uint8Array(12);
-  let revRan = 0;
-  for (let ri = 0; ri < REV_SHIFTS.length; ri++) {
-    const sh = REV_SHIFTS[ri];
-    for (let ci = 0; ci < top3.length; ci++) {
-      const now = Date.now();
-      if (hardEnd - now < Math.max(55, Math.min(110, avgFwd * 0.6))) break;
-      const p = top3[ci];
-      const rev = traceBase(frames, sh, W, p, -1, 8, hardEnd, emptyStreak > 0 ? 5.5 : 5.0);
-      revRan++;
-      const m = rev.find((x) => x.p === bulb);
-      if (m) {
-        if (rev[0] === m) revHits[p]++;
-        scores[p] += Math.exp(-m.r * 0.025) * (rev[0] === m ? 1.0 : 0.4);
-        bwdLogs.push(`${p + 1}@${sh}:${m.r.toFixed(0)}`);
-      } else {
-        bwdLogs.push(`${p + 1}@${sh}:-`);
+  // Stage 3 (disagreement or uncertain only): v23 reverse partial-path overlap + v25 traceBase
+  const v23OverlapBonus=new Float64Array(12);
+  if(!v23Ok){
+    const cands=[];
+    if(first!==undefined)cands.push(first);
+    if(v23Plug>=0 && !cands.includes(v23Plug))cands.push(v23Plug);
+    for(const p of rank())if(!cands.includes(p))cands.push(p);
+    const revOrder=cands.slice(0,3);
+    if(v23Bins){
+      for(const p of revOrder){
+        if(Date.now()+35>=deadline)break;
+        const back=v23Walk(frames,W,p,-1,6,2,1,2,Math.min(deadline,Date.now()+110));
+        const ov=v23Overlap(v23Bins,back.tip);
+        bwdLogs.push(['m'+(p+1),back.plug+1,Math.round(ov)]);
+        if(back.plug===bulb){ matches[p]++; v23OverlapBonus[p]+=0.95; }
+        else if(back.plug>=0)v23OverlapBonus[p]-=0.18;
+        v23OverlapBonus[p]+=Math.min(0.95,ov/22);
       }
     }
-    if (ri >= 1 && top3.length > 0 && votes[top3[0]] >= 5 && revHits[top3[0]] >= 2) break;
-    if (Date.now() >= hardEnd - 55) break;
+
+    // Orthogonal single-frame wave-beam traceBase tie-breaker
+    for(const sh of [0,9,4,13]){
+      const now=Date.now();
+      if(now+90>=deadline)break;
+      const end=Math.min(now+195,deadline-70);
+      const res=traceBase(frames,sh,W,bulb,1,9,end,5,partial);
+      phaseLogs.push(res.length ? res[0].p+1 : 0);
+      for(const t of res)scores[t.p]+=Math.exp(-(t.c-res[0].c)*0.13)*(0.15+1.1*Math.exp(-t.r*0.015));
+      if(sh===9 && first!==undefined && matches[first]>=1 &&
+         phaseLogs[phaseLogs.length-1]===first+1 && phaseLogs[phaseLogs.length-2]===first+1)break;
+    }
+
+    // Extra v25 reverse verification on top-2 contenders
+    const top=rank().slice(0,2);
+    for(const p of top)if(p!==first)check(p,5,1);
+    for(const [stride,phase] of [[4,0],[6,0]]){
+      for(const p of top)check(p,stride,phase);
+    }
   }
 
-  let bestP = 0;
-  for (let p = 1; p < 12; p++) if (scores[p] > scores[bestP]) bestP = p;
-  return { plug: bestP, ran: ran + revRan, ms: Date.now() - t0, phaseLogs, bwdLogs };
+  for(let p=0;p<12;p++){
+    scores[p]=scores[p]/(1+0.55*contradictions[p])+Math.max(0,v23OverlapBonus[p]);
+  }
+  const order=rank();
+  let plug=order[0];
+  const ran=phaseLogs.length+bwdLogs.length;
+  if(plug===undefined){
+    plug=Math.max(0,Math.min(11,Math.round((partial.x-29.5)/60)));
+    phaseLogs.push('partial@'+Math.round(partial.y));
+  }
+  return {plug,ran,ms:Date.now()-start,phaseLogs,bwdLogs};
 }
 
 function solve(challenge) {
