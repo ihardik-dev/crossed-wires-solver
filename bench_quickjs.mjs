@@ -5,11 +5,14 @@
 //   node bench_quickjs.mjs --limit 10      (run first N rounds)
 //   node bench_quickjs.mjs --id 2586cbb3  (filter by ID prefix, repeat for multiple rounds)
 //   node bench_quickjs.mjs --solver foo.js (test an alternate solver file)
+//   node bench_quickjs.mjs --suite replay  (render offline with analysis/render_replays.mjs first)
+//   node bench_quickjs.mjs --rotate 3      (start 600 ms later in the motion cycle)
 //
 // Needs only sharp + quickjs-emscripten-core (no Chromium, no SetOfEyes login, no quota).
 
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadSuites } from './analysis/suites.mjs';
 import sharp from 'sharp';
 import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core';
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
@@ -36,11 +39,17 @@ if (byteLen > 65536) {
   process.exit(1);
 }
 
-const labels = JSON.parse(readFileSync('verified_labels.json', 'utf8'));
+const suite = getArg('--suite', 'dev');
+const suites = loadSuites();
+if (!Object.hasOwn(suites,suite)) throw Error('Choose dev, replay, practice or cache');
+const rotate = Number(getArg('--rotate', '0'));
+if (!Number.isInteger(rotate) || rotate < 0 || rotate >= 16) throw Error('Rotation must be 0–15');
+const {folder,labels} = suites[suite];
+const TIMES = Array.from({length:16}, (_,i) => i*200);
 let ids = Object.keys(labels).filter((id) => {
   if (batchFilter && labels[id].batch !== batchFilter) return false;
   if (idFilters.length && !idFilters.some((prefix) => id.startsWith(prefix))) return false;
-  return existsSync(join('verified', id, 'ms0.png'));
+  return true;
 });
 if (limit > 0) ids = ids.slice(0, limit);
 
@@ -49,15 +58,18 @@ if (ids.length === 0) {
   process.exit(1);
 }
 
-console.log(`Benchmarking ${solverPath} (${byteLen} / 65536 bytes) on ${ids.length} verified rounds...\n`);
+for (const id of ids) {
+  if (!TIMES.every(ms => existsSync(join(folder,id,`ms${ms}.png`))))
+    throw Error('Incomplete frames for '+id+(suite !== 'dev' ? '. Run node analysis/render_replays.mjs first.' : ''));
+}
+console.log(`Benchmarking ${solverPath} (${byteLen} / 65536 bytes) on ${ids.length} ${suite} rounds (rotation ${rotate})...\n`);
 
 const QuickJS = await newQuickJSWASMModuleFromVariant(variant);
-const TIMES = [0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000];
 
 async function loadFrames(id) {
   const frames = [];
   for (const ms of TIMES) {
-    const p = join('verified', id, `ms${ms}.png`);
+    const p = join(folder, id, `ms${(ms + rotate*200) % 3200}.png`);
     const { data, info } = await sharp(p).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     frames.push({ ms, width: info.width, height: info.height, pixels: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) });
   }
@@ -236,4 +248,6 @@ if (trueTot) console.log(`TRUE pass:     ${trueOk}/${trueTot} (${((100 * trueOk)
 if (falseTot) console.log(`FALSE avoided: ${falseAvoided}/${falseTot} (${((100 * falseAvoided) / falseTot).toFixed(1)}%)`);
 console.log(`Timeouts:      ${timeouts}`);
 console.log(`Errors:        ${errors}`);
+console.log(`Confirmed correct: ${trueOk}/${ids.length}; unresolved: ${falseAvoided}; known misses: ${ids.length - trueOk - falseAvoided - timeouts - errors}`);
+if (timeouts || errors) process.exitCode = 1;
 console.log(`Solver size:   ${byteLen} / 65536 bytes`);
