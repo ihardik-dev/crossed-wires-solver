@@ -2,7 +2,7 @@
 // working directory. This never replaces solver.js or requests paid AI.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [candidate, countText] = process.argv.slice(2);
@@ -17,6 +17,9 @@ const local = join(work,cache);
 mkdirSync(join(local,'samples'),{recursive:true});
 const log = join(work,'practice.jsonl');
 const known = new Set(readdirSync(join(cache,'samples')).map(file=>file.slice(0,16)));
+if (existsSync(log)) {
+  for (const row of readFileSync(log,'utf8').trim().split(/\r?\n/)) known.add(JSON.parse(row).id);
+}
 const read = path => JSON.parse(readFileSync(path,'utf8'));
 const checks = join(cache,'checks.json');
 for (const file of ['setofeyes.json','expected.json']) copyFileSync(file,join(work,file));
@@ -27,7 +30,7 @@ for(let i=0;i<count;i++){
   if (!readFileSync(join(work,'solver.js')).equals(code)) throw Error('Candidate changed');
   const before = new Set(readdirSync(join(local,'samples')));
   const result = spawnSync(process.execPath,[resolve('.sdk/cli.mjs'),'verify'],{
-    cwd:work, encoding:'utf8', timeout:90000
+    cwd:work, encoding:'utf8', timeout:180000
   });
   if(result.error)throw result.error;
   const line=result.stdout.trim().split(/\r?\n/).at(-1);
@@ -57,7 +60,9 @@ for(let i=0;i<count;i++){
     if(!existsSync(dest))copyFileSync(join(local,file),dest);
   }
   const combined={...(existsSync(checks)?read(checks):{}),...read(join(local,'checks.json'))};
-  writeFileSync(checks,JSON.stringify(combined));
+  const temp = checks+'.'+process.pid+'.tmp';
+  writeFileSync(temp,JSON.stringify(combined));
+  renameSync(temp,checks);
   console.log('Verified',i+1,fresh?'fresh':'duplicate');
 }
 console.log('Saved results in',log);

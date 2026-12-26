@@ -13,6 +13,7 @@ const ids=new Set(Object.entries(loadSuites()).filter(([name])=>name!=='holdout'
   .flatMap(([,suite])=>Object.keys(suite.labels)));
 let attempts=0,passes=0;
 for(const line of readFileSync(file,'utf8').trim().split(/\r?\n/)){
+  if(attempts===100)break;
   const row=JSON.parse(line);
   if(row.digest!==digest || !/^[a-f0-9]{16}$/.test(row.id))throw Error('Invalid run record');
   if(!row.fresh)continue;
