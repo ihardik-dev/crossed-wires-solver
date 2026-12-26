@@ -1,4 +1,11 @@
-// Crossed Wires v19 — 16-frame motion matching and bidirectional beam search.
+// Crossed Wires — $0-Inference 16-Frame Ultra-Fast Elliptical Wave-Beam Solver (v17)
+// 16 frames spaced 200ms apart (3.0s of 30s clock, C-memcpy ROI slices).
+// Pure-integer unrolled 8-frame ellipse matcher (compact minRaw8 helper for fast QuickJS dispatch),
+// max-step crossing-jump ranking (eff = sumCost + 4*maxDc) with properly-scaled raw sumCost for
+// exponential quality/reverse weighting (exp(-raw*0.025)), slow-round gearshift (beamW=7, ds=5.5),
+// 4-6 normal orthogonal forward phases [0,9,4,13,2,6] + round-robin 4-shift [0,9,4,13] reverse
+// verification across top-3 candidate plugs. Zero skeleton, $0 cost.
+
 const ROI_Y0 = 78;
 const ROI_Y1 = 447;
 const RH = ROI_Y1 - ROI_Y0 + 1; // 370
@@ -106,84 +113,57 @@ function extractFrame(width, height, pixels) {
   return u32.slice(ROI_Y0 * width, (ROI_Y1 + 1) * width);
 }
 
-// A solid wire pixel already scores 389, so it cannot lower the running minimum.
-const SOLID_WIRE = 0xfff2e37c;
-
 // Unrolled integer NN raw alpha (0..389) over 8 frames
 function minRaw8(f0, f1, f2, f3, f4, f5, f6, f7, W, wm1, hm1, px, py, a, b, cutoff) {
   let mn = 389, qx, qy, c, g, bch, raw;
 
   qx = (px + a * SA0 + b * SB0 + 0.5) | 0; qy = (py + a * TA0 + b * TB0 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f0[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f0[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA1 + b * SB1 + 0.5) | 0; qy = (py + a * TA1 + b * TB1 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f1[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f1[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA2 + b * SB2 + 0.5) | 0; qy = (py + a * TA2 + b * TB2 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f2[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f2[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA3 + b * SB3 + 0.5) | 0; qy = (py + a * TA3 + b * TB3 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f3[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f3[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA4 + b * SB4 + 0.5) | 0; qy = (py + a * TA4 + b * TB4 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f4[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f4[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA5 + b * SB5 + 0.5) | 0; qy = (py + a * TA5 + b * TB5 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f5[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f5[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA6 + b * SB6 + 0.5) | 0; qy = (py + a * TA6 + b * TB6 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f6[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
-  }
+  c = f6[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) { mn = raw; if (mn <= cutoff) return mn; }
 
   qx = (px + a * SA7 + b * SB7 + 0.5) | 0; qy = (py + a * TA7 + b * TB7 + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx > wm1 || qy > hm1) return 0;
-  c = f7[qy * W + qx];
-  if (c !== SOLID_WIRE) {
-    g = (c >>> 8) & 255; if (g <= 75) return 0;
-    bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
-    raw = g + bch - 80; if (raw < mn) mn = raw;
-  }
+  c = f7[qy * W + qx]; g = (c >>> 8) & 255; if (g <= 75) return 0;
+  bch = (c >>> 16) & 255; if (bch <= g - 12 || g <= (c & 255) + 15) return 0;
+  raw = g + bch - 80; if (raw < mn) mn = raw;
   return mn;
 }
 
@@ -219,7 +199,6 @@ function sampNNRaw(arr, W, x, y) {
   const qx = (x + 0.5) | 0, qy = (y + 0.5) | 0;
   if (qx < 0 || qy < 0 || qx >= W || qy >= RH) return 0;
   const c = arr[qy * W + qx];
-  if (c === SOLID_WIRE) return 389;
   const g = (c >>> 8) & 255;
   if (g <= 75) return 0;
   const bch = (c >>> 16) & 255;
@@ -315,7 +294,7 @@ function normAng(d) {
   return d;
 }
 
-function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5, partial = null) {
+function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5) {
   if (Date.now() >= deadline) return [];
   const phaseFrames = T_OFF.map((offset) => frames[(sh + offset) & 15]);
   const f0 = phaseFrames[0], f1 = phaseFrames[1], f2 = phaseFrames[2], f3 = phaseFrames[3];
@@ -349,12 +328,6 @@ function traceBase(frames, sh, W, startIdx, dir, beamW, deadline, ds = 5, partia
     for (let bi = 0; bi < bLen; bi++) {
       const s = beam[bi];
       const cx = s.x, cy = s.y, cth = s.th, ca = s.a, cb = s.b, cda = s.da, cdb = s.db, st = s.st;
-      // Track the closest approach to the plug row for interrupted searches.
-      // Only use this estimate if no phase ever reaches a terminal.
-      if (partial && cy > partial.y) {
-        partial.y = cy;
-        partial.x = cx;
-      }
       const done = dir === 1 ? (cy >= RH - 14) : (cy <= 14);
       if (done) {
         const oidx = ((cx - 29.5) / 60.0 + 0.5) | 0;
@@ -461,7 +434,6 @@ function solveFromFrames(frames, W, bulb, captureMs) {
   const hardEnd = t0 + Math.max(780, ROUND_BUDGET_MS - Math.min(captureMs, MAX_CAPTURE_DEDUCT_MS));
   const scores = new Float64Array(12);
   const votes = new Int32Array(12);
-  const partial = {x: 29.5 + 60 * bulb, y: 0};
   const phaseLogs = [];
   const bwdLogs = [];
   let ran = 0;
@@ -480,8 +452,8 @@ function solveFromFrames(frames, W, bulb, captureMs) {
         const wVote = j === 0 ? 1.0 : 0.0;
         const wRel = Math.exp(-(res[j].c - c0) * 0.14);
         // Use raw cumulative sumCost (not eff=sumCost+4*maxDc) so exponential quality scale stays balanced.
-        const wQual = Math.exp(-res[j].r * 0.017);
-        scores[res[j].p] += wQual * (0.4 * wVote + 0.6 * wRel);
+        const wQual = Math.exp(-res[j].r * 0.025);
+        scores[res[j].p] += wQual * (0.65 * wVote + 0.35 * wRel);
       }
       phaseLogs.push(`${tag}:${res[0].p + 1}@${res[0].c.toFixed(0)}`);
     } else {
@@ -490,30 +462,30 @@ function solveFromFrames(frames, W, bulb, captureMs) {
     }
   }
 
-  // Keep the normal stride after isolated misses. Try a longer step
-  // after repeated failures to escape a dead end or finish a long wire.
+  // Stage 1: 4 base orthogonal phases (covers all 16 frames) + up to 2 extra phases [2, 6].
+  // Auto-gearshift to (beamW=7, ds=5.5) when a dense round times out empty so we never fall back to P1!
   for (let si = 0; si < FWD_SHIFTS.length; si++) {
     const now = Date.now();
-    const left = hardEnd - now - 55;
-    if (left < 60) break;
+    const reserveForRev = si >= 4 ? 220 : 90;
+    const timeLeft = hardEnd - reserveForRev - now;
+    if (timeLeft <= 60) break;
+    const phasesLeft = Math.max(1, 4 - si);
+    const phaseBudget = si < 4
+      ? (phasesLeft === 1 ? timeLeft : Math.min(timeLeft, Math.max(260, Math.ceil(timeLeft / phasesLeft) + 140)))
+      : timeLeft;
+    const avgMs = si > 0 ? fwdMs / si : 0;
+    const fastGear = emptyStreak > 0 || avgMs > 240;
+    const beamW = fastGear ? 7 : (si < 4 ? 10 : 9);
+    const ds = fastGear ? 5.5 : 5.0;
     const sh = FWD_SHIFTS[si];
-    const phasesLeft = FWD_SHIFTS.length - si;
-    const stalled = !completedFwd && emptyStreak >= 2;
-    const budget = stalled ? Math.min(left, 410) :
-      Math.min(left, Math.max(230, Math.ceil(left / phasesLeft) + 95));
-    const retry = stalled || (phasesLeft === 1 && emptyStreak >= 2);
-    // Recover branches lost to pruning before trying a longer step.
-    const width = stalled ? 5 : retry ? 8 : (emptyStreak && left > 300 ? 10 : 7);
-    addRes('F' + sh + (retry ? 'g' : ''),
-      traceBase(frames, sh, W, bulb, 1, width, now + budget, retry ? 5.5 : 5, partial));
-    fwdMs += Date.now() - now;
-    // Four unanimous traces leave the rest of the budget for reverse checks.
-    if (si >= 3 && completedFwd === ran && votes.indexOf(ran) >= 0) break;
+    const ts = Date.now();
+    addRes(`F${sh}${fastGear ? 'g' : ''}`, traceBase(frames, sh, W, bulb, 1, beamW, now + phaseBudget, ds));
+    fwdMs += Date.now() - ts;
   }
 
   // Safety fallback if every forward phase still missed.
   if (completedFwd === 0 && Date.now() < hardEnd - 45) {
-    addRes('F0f', traceBase(frames, 0, W, bulb, 1, 7, hardEnd - 25, 6.2, partial));
+    addRes('F0f', traceBase(frames, 0, W, bulb, 1, 7, hardEnd - 25, 6.2));
   }
 
   // Stage 2: Round-robin 4-shift [0, 9, 4, 13] reverse verification across top-3 candidate plugs.
@@ -531,24 +503,22 @@ function solveFromFrames(frames, W, bulb, captureMs) {
       const now = Date.now();
       if (hardEnd - now < Math.max(55, Math.min(110, avgFwd * 0.6))) break;
       const p = top3[ci];
-      const rev = traceBase(frames, sh, W, p, -1, 8, hardEnd, 5.0);
+      const rev = traceBase(frames, sh, W, p, -1, 8, hardEnd, emptyStreak > 0 ? 5.5 : 5.0);
       revRan++;
       const m = rev.find((x) => x.p === bulb);
       if (m) {
         if (rev[0] === m) revHits[p]++;
-        // Reverse checks share the same pixels. Discount correlated votes.
-        scores[p] += Math.exp(-m.r * 0.025) * (rev[0] === m ? 0.55 : 0.22);
+        scores[p] += Math.exp(-m.r * 0.025) * (rev[0] === m ? 1.0 : 0.4);
         bwdLogs.push(`${p + 1}@${sh}:${m.r.toFixed(0)}`);
       } else {
         bwdLogs.push(`${p + 1}@${sh}:-`);
       }
     }
-    if (ri >= 1 && top3.length > 0 && votes[top3[0]] >= Math.min(5, ran) && revHits[top3[0]] >= 2) break;
+    if (ri >= 1 && top3.length > 0 && votes[top3[0]] >= 5 && revHits[top3[0]] >= 2) break;
     if (Date.now() >= hardEnd - 55) break;
   }
 
-  let bestP = completedFwd ? 0 : Math.max(0, Math.min(11, Math.round((partial.x - 29.5) / 60)));
-  if (!completedFwd) phaseLogs.push('partial@' + Math.round(partial.y));
+  let bestP = 0;
   for (let p = 1; p < 12; p++) if (scores[p] > scores[bestP]) bestP = p;
   return { plug: bestP, ran: ran + revRan, ms: Date.now() - t0, phaseLogs, bwdLogs };
 }

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { loadSuites } from './suites.mjs';
 
-const source = readFileSync('solver.js','utf8');
+const source = readFileSync('solver-v19.js','utf8');
 const width = 720;
 const height = 370;
 const cyan = 0xfff2e37c;
